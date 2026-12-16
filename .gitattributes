@@ -1,0 +1,2 @@
+# Shell scripts are executed on Linux (OpenWrt / GitHub Actions); keep LF even on Windows checkouts.
+*.sh text eol=lf
