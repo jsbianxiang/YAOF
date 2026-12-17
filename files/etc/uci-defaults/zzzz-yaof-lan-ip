@@ -13,8 +13,10 @@ lan_ip_address="192.168.2.1/24"
 wan_dns_server="119.29.29.29"
 wan6_dns_server="2402:4e00::"
 
-# 防火墙：开启 IPv6 NAT（nat6）：
-firewall_nat6="0"
+# 防火墙：开启 IPv6 NAT（nat6，即 FlowCone 的「IPv6 NAT6 辅助」）。
+# 开启后 nat6 包负责下发 ULA、配置 RA/DHCPv6，并在 WAN 生成 IPv6 masquerade 规则；
+# FlowCone 检测到该规则后会同时转换 GUA，实现 IPv6 UDP 全锥型 NAT。
+firewall_nat6="1"
 
 # FlowCone（eBPF FullCone NAT）：启用 IPv6 并指定接口（R2S 为 eth0）：
 flowcone_enable_v6="1"
