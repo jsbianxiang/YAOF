@@ -13,13 +13,13 @@ lan_ip_address="192.168.2.1/24"
 wan_dns_server="119.29.29.29"
 wan6_dns_server="2402:4e00::"
 
-# 防火墙：开启 IPv6 NAT（nat6，即 FlowCone 的「IPv6 NAT6 辅助」）。
-# 开启后 nat6 包负责下发 ULA、配置 RA/DHCPv6，并在 WAN 生成 IPv6 masquerade 规则；
-# FlowCone 检测到该规则后会同时转换 GUA，实现 IPv6 UDP 全锥型 NAT。
-firewall_nat6="1"
+# 防火墙：关闭 IPv6 NAT（nat6，即 FlowCone 的「IPv6 NAT6 辅助」）。
+# 保持 0：不下发 ULA、不生成 IPv6 masquerade 规则，LAN 设备保留运营商 GUA，原生 IPv6 直通。
+firewall_nat6="0"
 
-# FlowCone（eBPF FullCone NAT）：启用 IPv6 并指定接口（R2S 为 eth0）：
-flowcone_enable_v6="1"
+# FlowCone（eBPF FullCone NAT）：仅启用 IPv4 全锥（IPv6 保持原生 GUA 直通），接口为 R2S 的 eth0。
+# 若改用 IPv6 NAT6 辅助（firewall_nat6="1"），可把 flowcone_enable_v6 改为 "1"。
+flowcone_enable_v6="0"
 flowcone_interface="eth0"
 
 # ======================== 公共逻辑 ========================
@@ -70,7 +70,8 @@ configure_wan_dns() {
 	echo "network.$section DNS set to $server (peerdns=0)"
 }
 
-# 仅在 firewall defaults 段存在且 nat6 未开启时改写。
+# 仅在 firewall defaults 段存在时改写：目标为 0 时关闭（确保不启用 NAT6 辅助）；
+# 目标为 1 时保留用户已开启的自定义值。
 configure_firewall_nat6() {
 	local current
 
@@ -84,7 +85,7 @@ configure_firewall_nat6() {
 		echo "firewall nat6 already $firewall_nat6"
 		return 0
 	fi
-	if [ -n "$current" ] && [ "$current" != "0" ]; then
+	if [ "$firewall_nat6" != "0" ] && [ -n "$current" ] && [ "$current" != "0" ]; then
 		echo "firewall nat6 already customized ($current), keep it"
 		return 0
 	fi
@@ -94,7 +95,8 @@ configure_firewall_nat6() {
 	echo "firewall nat6 set to $firewall_nat6"
 }
 
-# 仅在 flowcone.config 段存在时改写；enable_v6 未开启则设为 1，interface 为空才写入，避免覆盖用户配置。
+# 仅在 flowcone.config 段存在时改写：enable_v6 目标为 0 时关闭（仅保留 IPv4 全锥），
+# 目标为 1 时保留已开启的自定义值；interface 为空才写入，避免覆盖用户配置。
 configure_flowcone() {
 	local changed=0 enable_v6 iface
 
@@ -106,7 +108,7 @@ configure_flowcone() {
 	enable_v6="$(uci -q get flowcone.config.enable_v6)"
 	if [ "$enable_v6" = "$flowcone_enable_v6" ]; then
 		echo "flowcone enable_v6 already $flowcone_enable_v6"
-	elif [ -n "$enable_v6" ] && [ "$enable_v6" != "0" ]; then
+	elif [ "$flowcone_enable_v6" != "0" ] && [ -n "$enable_v6" ] && [ "$enable_v6" != "0" ]; then
 		echo "flowcone enable_v6 already customized ($enable_v6), keep it"
 	else
 		uci set "flowcone.config.enable_v6=$flowcone_enable_v6" || return 1
