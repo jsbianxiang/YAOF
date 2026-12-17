@@ -1,5 +1,5 @@
 #!/bin/sh
-# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙（NAT6 / 流量分流关闭）、FlowCone。
+# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙（NAT6 / 流量分流关闭）、FlowCone、境外 QUIC 拦截。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），任一设置失败返回非 0，脚本保留到下次开机重试。
 # 配置区即期望状态：LAN / WAN DNS 仅在为空或仍为 OpenWrt 默认值时改写，保留用户自定义；
@@ -27,6 +27,10 @@ firewall_flow_offloading_hw="0"
 # 若改用 IPv6 NAT6 辅助（firewall_nat6="1"），可把 flowcone_enable_v6 改为 "1"。
 flowcone_enable_v6="0"
 flowcone_interface="eth0"
+
+# 禁用非中国大陆 IP 的 QUIC（UDP 443），强制客户端回退 TCP 走代理；
+# 国内 IP 列表与 fw4 include 脚本位于 /etc/quic-block（双栈 IPv4 + IPv6）：
+quic_block_script="/etc/quic-block/quic-block.sh"
 
 # ======================== 公共逻辑 ========================
 # 日志写入脚本专属文件，避免与其他 uci-defaults 脚本共用 /tmp/setup.log 互相截断。
@@ -160,12 +164,33 @@ configure_flowcone() {
 	uci commit flowcone || return 1
 }
 
+# 注册 fw4 include 脚本，由防火墙启动/重载时加载国内 IP 集合与 QUIC 拦截规则。
+configure_quic_block() {
+	if [ ! -x "$quic_block_script" ]; then
+		echo "quic-block script not found: $quic_block_script, skip"
+		return 0
+	fi
+
+	if uci -q get firewall.quic_block >/dev/null 2>&1; then
+		echo "firewall include quic_block already configured"
+		return 0
+	fi
+
+	uci set firewall.quic_block=include || return 1
+	uci set firewall.quic_block.type='script' || return 1
+	uci set firewall.quic_block.path="$quic_block_script" || return 1
+	uci set firewall.quic_block.fw4_compatible='1' || return 1
+	uci commit firewall || return 1
+	echo "firewall include quic_block configured"
+}
+
 # ======================== 执行 ========================
-# 五项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
+# 六项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
 rc=0
 configure_lan || rc=1
 configure_wan_dns wan "$wan_dns_server" || rc=1
 configure_wan_dns wan6 "$wan6_dns_server" || rc=1
 configure_firewall || rc=1
 configure_flowcone || rc=1
+configure_quic_block || rc=1
 exit $rc
