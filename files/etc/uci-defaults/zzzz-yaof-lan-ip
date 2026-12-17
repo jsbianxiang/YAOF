@@ -1,8 +1,9 @@
 #!/bin/sh
-# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙 NAT6、FlowCone。
+# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙 NAT6（关闭）、FlowCone。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），任一设置失败返回非 0，脚本保留到下次开机重试。
-# 每项仅在对应配置为空或仍为 OpenWrt 默认值时改写，避免保留配置升级时覆盖用户配置。
+# 配置区即期望状态：LAN / WAN DNS 仅在为空或仍为 OpenWrt 默认值时改写，保留用户自定义；
+# nat6 / enable_v6 以配置区目标值为准（目标为 0 时强制关闭），interface 仅在为空时写入。
 
 # ======================== 可修改配置 ========================
 # LAN 地址：24.10 及更早版本 netmask 默认 255.255.255.0，可写 "192.168.1.1"；
@@ -29,6 +30,11 @@ exec >/tmp/zzzz-yaof-lan-ip.log 2>&1
 configure_lan() {
 	local current
 
+	if ! uci -q get network.lan >/dev/null 2>&1; then
+		echo "network.lan not found, skip"
+		return 0
+	fi
+
 	current="$(uci -q get network.lan.ipaddr)"
 	if [ "$current" = "$lan_ip_address" ]; then
 		echo "LAN ipaddr already $lan_ip_address"
@@ -44,6 +50,8 @@ configure_lan() {
 
 	uci set network.lan.proto='static' || return 1
 	uci set network.lan.ipaddr="$lan_ip_address" || return 1
+	# 25.12 使用 CIDR 写法，清理旧配置可能残留的 netmask 字段
+	uci -q delete network.lan.netmask || true
 	uci commit network || return 1
 	echo "LAN ipaddr set to $lan_ip_address"
 }
