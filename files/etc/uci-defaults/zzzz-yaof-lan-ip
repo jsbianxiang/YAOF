@@ -31,6 +31,10 @@ flowcone_interface="eth0"
 # 禁用非中国大陆 IP 的 QUIC（UDP 443），强制客户端回退 TCP 走代理；
 # 国内 IP 列表与 fw4 include 脚本位于 /etc/quic-block（双栈 IPv4 + IPv6）：
 quic_block_script="/etc/quic-block/quic-block.sh"
+# 定期更新国内 IP 列表（cron 表达式：分 时 日 月 周，默认每周一 04:00）：
+quic_block_update_script="/etc/quic-block/update-lists.sh"
+quic_block_update_cron="0 4 * * 1"
+quic_block_crontab="/etc/crontabs/root"
 
 # ======================== 公共逻辑 ========================
 # 日志写入脚本专属文件，避免与其他 uci-defaults 脚本共用 /tmp/setup.log 互相截断。
@@ -184,8 +188,39 @@ configure_quic_block() {
 	echo "firewall include quic_block configured"
 }
 
+# 在 crontab 中注册国内 IP 列表更新任务（已存在则跳过），更新脚本会热更新 fw4 set。
+configure_quic_block_update() {
+	local crontab="$quic_block_crontab"
+
+	if [ ! -x "$quic_block_update_script" ]; then
+		echo "quic-block update script not found: $quic_block_update_script, skip"
+		return 0
+	fi
+
+	if [ ! -d "$(dirname "$crontab")" ]; then
+		echo "crontab directory not found: $(dirname "$crontab"), skip"
+		return 0
+	fi
+
+	[ -f "$crontab" ] || : > "$crontab" || return 1
+	if grep -qF "$quic_block_update_script" "$crontab" 2>/dev/null; then
+		echo "quic-block cron already configured"
+		return 0
+	fi
+
+	if [ -s "$crontab" ] && [ -n "$(tail -c 1 "$crontab" 2>/dev/null)" ]; then
+		printf '\n' >> "$crontab" || return 1
+	fi
+	printf '%s %s >/dev/null 2>&1\n' "$quic_block_update_cron" "$quic_block_update_script" >> "$crontab" || return 1
+	chmod 600 "$crontab" 2>/dev/null || true
+	if [ -x /etc/init.d/cron ]; then
+		/etc/init.d/cron reload >/dev/null 2>&1 || true
+	fi
+	echo "quic-block cron configured"
+}
+
 # ======================== 执行 ========================
-# 六项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
+# 七项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
 rc=0
 configure_lan || rc=1
 configure_wan_dns wan "$wan_dns_server" || rc=1
@@ -193,4 +228,5 @@ configure_wan_dns wan6 "$wan6_dns_server" || rc=1
 configure_firewall || rc=1
 configure_flowcone || rc=1
 configure_quic_block || rc=1
+configure_quic_block_update || rc=1
 exit $rc
