@@ -1,5 +1,5 @@
 #!/bin/sh
-# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙 NAT6（关闭）、FlowCone。
+# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙（NAT6 / 流量分流关闭）、FlowCone。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），任一设置失败返回非 0，脚本保留到下次开机重试。
 # 配置区即期望状态：LAN / WAN DNS 仅在为空或仍为 OpenWrt 默认值时改写，保留用户自定义；
@@ -17,6 +17,10 @@ wan6_dns_server="2402:4e00::"
 # 防火墙：关闭 IPv6 NAT（nat6，即 FlowCone 的「IPv6 NAT6 辅助」）。
 # 保持 0：不下发 ULA、不生成 IPv6 masquerade 规则，LAN 设备保留运营商 GUA，原生 IPv6 直通。
 firewall_nat6="0"
+
+# 防火墙：关闭流量分流（软件 / 硬件 offload），避免与 FlowCone 等产生兼容问题：
+firewall_flow_offloading="0"
+firewall_flow_offloading_hw="0"
 
 # FlowCone（eBPF FullCone NAT）：仅启用 IPv4 全锥（IPv6 保持原生 GUA 直通），接口为 R2S 的 eth0。
 # 若改用 IPv6 NAT6 辅助（firewall_nat6="1"），可把 flowcone_enable_v6 改为 "1"。
@@ -78,10 +82,10 @@ configure_wan_dns() {
 	echo "network.$section DNS set to $server (peerdns=0)"
 }
 
-# 仅在 firewall defaults 段存在时改写：目标为 0 时关闭（确保不启用 NAT6 辅助）；
-# 目标为 1 时保留用户已开启的自定义值。
-configure_firewall_nat6() {
-	local current
+# 仅在 firewall defaults 段存在时改写：nat6 目标为 0 时关闭（确保不启用 NAT6 辅助），
+# 目标为 1 时保留用户已开启的自定义值；流量分流按配置区目标值设置。
+configure_firewall() {
+	local changed=0 current
 
 	if ! uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
 		echo "firewall.@defaults[0] not found, skip"
@@ -91,16 +95,34 @@ configure_firewall_nat6() {
 	current="$(uci -q get firewall.@defaults[0].nat6)"
 	if [ "$current" = "$firewall_nat6" ]; then
 		echo "firewall nat6 already $firewall_nat6"
-		return 0
-	fi
-	if [ "$firewall_nat6" != "0" ] && [ -n "$current" ] && [ "$current" != "0" ]; then
+	elif [ "$firewall_nat6" != "0" ] && [ -n "$current" ] && [ "$current" != "0" ]; then
 		echo "firewall nat6 already customized ($current), keep it"
-		return 0
+	else
+		uci set "firewall.@defaults[0].nat6=$firewall_nat6" || return 1
+		echo "firewall nat6 set to $firewall_nat6"
+		changed=1
 	fi
 
-	uci set "firewall.@defaults[0].nat6=$firewall_nat6" || return 1
+	current="$(uci -q get firewall.@defaults[0].flow_offloading)"
+	if [ "$current" = "$firewall_flow_offloading" ]; then
+		echo "firewall flow_offloading already $firewall_flow_offloading"
+	else
+		uci set "firewall.@defaults[0].flow_offloading=$firewall_flow_offloading" || return 1
+		echo "firewall flow_offloading set to $firewall_flow_offloading"
+		changed=1
+	fi
+
+	current="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
+	if [ "$current" = "$firewall_flow_offloading_hw" ]; then
+		echo "firewall flow_offloading_hw already $firewall_flow_offloading_hw"
+	else
+		uci set "firewall.@defaults[0].flow_offloading_hw=$firewall_flow_offloading_hw" || return 1
+		echo "firewall flow_offloading_hw set to $firewall_flow_offloading_hw"
+		changed=1
+	fi
+
+	[ "$changed" = "1" ] || return 0
 	uci commit firewall || return 1
-	echo "firewall nat6 set to $firewall_nat6"
 }
 
 # 仅在 flowcone.config 段存在时改写：enable_v6 目标为 0 时关闭（仅保留 IPv4 全锥），
@@ -143,6 +165,6 @@ rc=0
 configure_lan || rc=1
 configure_wan_dns wan "$wan_dns_server" || rc=1
 configure_wan_dns wan6 "$wan6_dns_server" || rc=1
-configure_firewall_nat6 || rc=1
+configure_firewall || rc=1
 configure_flowcone || rc=1
 exit $rc
