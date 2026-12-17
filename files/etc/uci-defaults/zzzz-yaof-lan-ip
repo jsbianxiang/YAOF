@@ -11,7 +11,7 @@ lan_ip_address="192.168.2.1/24"
 
 # ======================== 公共逻辑 ========================
 # 日志写入脚本专属文件，避免与其他 uci-defaults 脚本共用 /tmp/setup.log 互相截断。
-exec >/tmp/99-custom.log 2>&1
+exec >/tmp/zzzz-yaof-lan-ip.log 2>&1
 
 configure_lan() {
 	local current
