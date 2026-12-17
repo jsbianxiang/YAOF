@@ -1,0 +1,104 @@
+#!/bin/sh
+# quic-block 自检脚本：检查国内 IP 列表、cron 任务、fw4 include 配置与 nft 拦截规则。
+# 用法：
+#   quic-block-check           # 自检并输出各项状态
+#   quic-block-check -u        # 先手动执行一次列表更新，再自检并显示日志
+# 退出码：0 全部正常；1 存在异常项
+
+UPDATE=0
+case "$1" in
+	-u|--update) UPDATE=1 ;;
+	-h|--help)
+		sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+		exit 0
+		;;
+	"") ;;
+	*)
+		echo "用法: $0 [-u|--update|-h|--help]" >&2
+		exit 2
+		;;
+esac
+
+LIST4="/etc/quic-block/all_cn.txt"
+LIST6="/etc/quic-block/all_cn_ipv6.txt"
+UPDATE_SCRIPT="/etc/quic-block/update-lists.sh"
+CRONTAB="/etc/crontabs/root"
+
+rc=0
+ok() { printf '  [OK]   %s\n' "$*"; }
+warn() { printf '  [WARN] %s\n' "$*"; }
+bad() { printf '  [FAIL] %s\n' "$*"; rc=1; }
+
+if [ "$UPDATE" = "1" ]; then
+	echo "== 手动更新列表 =="
+	if [ -x "$UPDATE_SCRIPT" ]; then
+		"$UPDATE_SCRIPT"
+		ok "已执行 $UPDATE_SCRIPT"
+	else
+		bad "更新脚本不存在或不可执行: $UPDATE_SCRIPT"
+	fi
+fi
+
+echo "== 1. 国内 IP 列表 =="
+for f in "$LIST4" "$LIST6"; do
+	if [ -s "$f" ]; then
+		ok "$f  $(wc -l < "$f" | tr -d ' ') 条  $(ls -l "$f" | awk '{print $6, $7, $8}')"
+	else
+		bad "$f 不存在或为空"
+	fi
+done
+
+echo "== 2. cron 定时更新 =="
+if [ -f "$CRONTAB" ] && grep -qF "$UPDATE_SCRIPT" "$CRONTAB" 2>/dev/null; then
+	ok "crontab: $(grep -F "$UPDATE_SCRIPT" "$CRONTAB" | head -n 1)"
+else
+	bad "crontab 中未找到 $UPDATE_SCRIPT 任务"
+fi
+if pgrep -f '/usr/sbin/crond' >/dev/null 2>&1 || pidof crond >/dev/null 2>&1; then
+	ok "crond 正在运行"
+else
+	warn "crond 未运行（定时更新不会触发）"
+fi
+
+echo "== 3. fw4 include 配置 =="
+if [ "$(uci -q get firewall.quic_block)" = "include" ] && [ "$(uci -q get firewall.quic_block.fw4_compatible)" = "1" ]; then
+	ok "firewall.quic_block type=$(uci -q get firewall.quic_block.type) path=$(uci -q get firewall.quic_block.path) fw4_compatible=1"
+else
+	bad "firewall.quic_block 未正确配置（应为 include + fw4_compatible=1）"
+fi
+
+echo "== 4. nft 集合与规则 =="
+for s in china_ip_route china_ip6_route; do
+	if nft list set inet fw4 "$s" >/dev/null 2>&1; then
+		cnt="$(nft list set inet fw4 "$s" 2>/dev/null | grep -o '/' | wc -l | tr -d ' ')"
+		ok "set inet fw4 $s 已加载（约 $cnt 条前缀）"
+	else
+		bad "set inet fw4 $s 未加载（防火墙未重载或脚本执行失败）"
+	fi
+done
+rules="$(nft list chain inet fw4 forward 2>/dev/null | grep 'quic-block')"
+if [ -n "$rules" ]; then
+	printf '%s\n' "$rules" | while IFS= read -r line; do ok "forward 规则: $line"; done
+else
+	bad "forward 链中未找到 quic-block 规则"
+fi
+
+echo "== 5. 最近日志 =="
+if command -v logread >/dev/null 2>&1; then
+	logs="$(logread -e quic-block 2>/dev/null | tail -n 10)"
+	if [ -n "$logs" ]; then
+		printf '%s\n' "$logs"
+	else
+		warn "暂无 quic-block 日志（属正常：更新成功才会写日志）"
+	fi
+else
+	warn "无 logread 命令，跳过日志检查"
+fi
+
+echo
+if [ "$rc" = "0" ]; then
+	echo "结果：全部正常"
+else
+	echo "结果：存在异常项，请检查以上 [FAIL] 项（可尝试 /etc/init.d/firewall reload 或重新运行 $UPDATE_SCRIPT）"
+fi
+exit $rc
