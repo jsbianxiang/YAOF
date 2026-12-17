@@ -3,7 +3,7 @@
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），任一设置失败返回非 0，脚本保留到下次开机重试。
 # 配置区即期望状态：LAN / WAN DNS 仅在为空或仍为 OpenWrt 默认值时改写，保留用户自定义；
-# nat6 / enable_v6 以配置区目标值为准（目标为 0 时强制关闭），interface 仅在为空时写入。
+# nat6 / enable_v6 / 流量分流以配置区目标值为准（0 关闭 / 1 开启），interface 仅在为空时写入。
 
 # ======================== 可修改配置 ========================
 # LAN 地址：24.10 及更早版本 netmask 默认 255.255.255.0，可写 "192.168.1.1"；
@@ -18,7 +18,8 @@ wan6_dns_server="2402:4e00::"
 # 保持 0：不下发 ULA、不生成 IPv6 masquerade 规则，LAN 设备保留运营商 GUA，原生 IPv6 直通。
 firewall_nat6="0"
 
-# 防火墙：关闭流量分流（软件 / 硬件 offload），避免与 FlowCone 等产生兼容问题：
+# 防火墙：关闭流量分流（软件 / 硬件 offload）。
+# Nikki 建议关闭：flowtable 会绕过 netfilter 规则，影响透明代理；R2S（RK3328）不支持硬件分流。
 firewall_flow_offloading="0"
 firewall_flow_offloading_hw="0"
 
@@ -82,8 +83,8 @@ configure_wan_dns() {
 	echo "network.$section DNS set to $server (peerdns=0)"
 }
 
-# 仅在 firewall defaults 段存在时改写：nat6 目标为 0 时关闭（确保不启用 NAT6 辅助），
-# 目标为 1 时保留用户已开启的自定义值；流量分流按配置区目标值设置。
+# 仅在 firewall defaults 段存在时改写：nat6 与流量分流均以配置区目标值为准
+# （0 关闭 / 1 开启，已是目标值则跳过）。
 configure_firewall() {
 	local changed=0 current
 
@@ -125,8 +126,8 @@ configure_firewall() {
 	uci commit firewall || return 1
 }
 
-# 仅在 flowcone.config 段存在时改写：enable_v6 目标为 0 时关闭（仅保留 IPv4 全锥），
-# 目标为 1 时保留已开启的自定义值；interface 为空才写入，避免覆盖用户配置。
+# 仅在 flowcone.config 段存在时改写：enable_v6 以配置区目标值为准（0 关闭 / 1 开启，已是目标值则跳过）；
+# interface 为空才写入，避免覆盖用户配置。
 configure_flowcone() {
 	local changed=0 enable_v6 iface
 
