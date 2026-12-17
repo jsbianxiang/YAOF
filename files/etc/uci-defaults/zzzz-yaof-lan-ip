@@ -1,5 +1,5 @@
 #!/bin/sh
-# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙（NAT6 关闭、软件流量分流开启）、FlowCone。
+# 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙（NAT6 / 流量分流关闭）、FlowCone。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），任一设置失败返回非 0，脚本保留到下次开机重试。
 # 配置区即期望状态：LAN / WAN DNS 仅在为空或仍为 OpenWrt 默认值时改写，保留用户自定义；
@@ -18,9 +18,8 @@ wan6_dns_server="2402:4e00::"
 # 保持 0：不下发 ULA、不生成 IPv6 masquerade 规则，LAN 设备保留运营商 GUA，原生 IPv6 直通。
 firewall_nat6="0"
 
-# 防火墙：开启软件流量分流（提升 NAT 转发性能）；
-# R2S（RK3328）没有硬件流量分流引擎，硬件分流保持关闭，避免 fw4 规则加载失败：
-firewall_flow_offloading="1"
+# 防火墙：关闭流量分流（软件 / 硬件 offload），避免与 FlowCone 等产生兼容问题：
+firewall_flow_offloading="0"
 firewall_flow_offloading_hw="0"
 
 # FlowCone（eBPF FullCone NAT）：仅启用 IPv4 全锥（IPv6 保持原生 GUA 直通），接口为 R2S 的 eth0。
