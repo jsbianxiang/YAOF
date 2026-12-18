@@ -31,6 +31,10 @@ luci-i18n-vc100-zh-cn
 # Proxy & eBPF
 luci-app-homeproxy
 luci-app-nikki
+# 显式指定正式版内核：nikki 依赖虚拟包 mihomo，mihomo-meta 与 mihomo-alpha 都提供它，
+# 不指定时 apk 会按版本号选中 mihomo-alpha（2026.12.12），这里锁定正式版并排除 alpha。
+mihomo-meta
+-mihomo-alpha
 luci-app-daeuniverse
 vmlinux-btf
 luci-app-flowcone
