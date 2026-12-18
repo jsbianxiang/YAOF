@@ -2,7 +2,7 @@
 # 出厂默认设置：LAN 地址、WAN / WAN6 DNS、防火墙（NAT6 / 流量分流关闭）、FlowCone、境外 QUIC 拦截。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），任一设置失败返回非 0，脚本保留到下次开机重试。
-# 配置区即期望状态：LAN / WAN DNS 仅在为空或仍为 OpenWrt 默认值时改写，保留用户自定义；
+# 配置区即期望状态：LAN 仅在为空或 OpenWrt 默认值时改写；WAN DNS 在为空时写入、旧版默认值自动迁移，其余保留用户自定义；
 # nat6 / enable_v6 / 流量分流以配置区目标值为准（0 关闭 / 1 开启），interface 仅在为空时写入。
 
 # ======================== 可修改配置 ========================
@@ -10,9 +10,12 @@
 # 25.12 及以后必须使用 CIDR 写法：
 lan_ip_address="192.168.2.1/24"
 
-# WAN / WAN6 DNS：忽略 DHCP / RA 下发的 DNS，固定使用 DNSPod 公共 DNS（IPv4 / IPv6）：
-wan_dns_server="119.29.29.29"
-wan6_dns_server="2402:4e00::"
+# WAN / WAN6 DNS：忽略 DHCP / RA 下发的 DNS，固定使用阿里公共 DNS（IPv4 / IPv6）：
+wan_dns_servers="223.5.5.5 223.6.6.6"
+wan6_dns_servers="2400:3200::1 2400:3200:baba::1"
+# 旧版脚本写入过的默认 DNS，命中时自动迁移为新值（不属于用户自定义）：
+wan_dns_legacy="119.29.29.29"
+wan6_dns_legacy="2402:4e00::"
 
 # 防火墙：关闭 IPv6 NAT（nat6，即 FlowCone 的「IPv6 NAT6 辅助」）。
 # 保持 0：不下发 ULA、不生成 IPv6 masquerade 规则，LAN 设备保留运营商 GUA，原生 IPv6 直通。
@@ -69,26 +72,45 @@ configure_lan() {
 	echo "LAN ipaddr set to $lan_ip_address"
 }
 
-# 仅在接口存在、peerdns 未设置或为 1、且 dns 列表为空时改写，避免覆盖用户手工配置。
+# 仅在接口存在、peerdns 未设置或为 1、且 dns 列表为空时写入配置区全部 DNS；
+# 列表等于旧版默认值时自动迁移；其余非空列表视为用户自定义，保留不动。
 configure_wan_dns() {
-	local section="$1" server="$2" peerdns dns_list
+	local section="$1" legacy="$2"
+	shift 2
+	local peerdns dns_list desired server
 
 	if ! uci -q get "network.$section" >/dev/null 2>&1; then
 		echo "network.$section not found, skip"
 		return 0
 	fi
 
+	desired=""
+	for server in "$@"; do
+		desired="${desired}${desired:+ }$server"
+	done
+
 	peerdns="$(uci -q get "network.$section.peerdns")"
 	dns_list="$(uci -q get "network.$section.dns")"
-	if [ -n "$dns_list" ] || { [ -n "$peerdns" ] && [ "$peerdns" != "1" ]; }; then
-		echo "network.$section DNS already configured (peerdns=${peerdns:-unset}, dns=${dns_list:-unset}), keep it"
+	if [ "$dns_list" = "$desired" ]; then
+		echo "network.$section DNS already $desired"
+		return 0
+	fi
+	if [ -n "$dns_list" ] && [ "$dns_list" != "$legacy" ]; then
+		echo "network.$section DNS already customized ($dns_list), keep it"
+		return 0
+	fi
+	if [ -z "$dns_list" ] && [ -n "$peerdns" ] && [ "$peerdns" != "1" ]; then
+		echo "network.$section peerdns already $peerdns, keep it"
 		return 0
 	fi
 
 	uci set "network.$section.peerdns=0" || return 1
-	uci add_list "network.$section.dns=$server" || return 1
+	uci -q delete "network.$section.dns" || true
+	for server in "$@"; do
+		uci add_list "network.$section.dns=$server" || return 1
+	done
 	uci commit network || return 1
-	echo "network.$section DNS set to $server (peerdns=0)"
+	echo "network.$section DNS set to $desired (peerdns=0)"
 }
 
 # 仅在 firewall defaults 段存在时改写：nat6 与流量分流均以配置区目标值为准
@@ -223,8 +245,8 @@ configure_quic_block_update() {
 # 七项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
 rc=0
 configure_lan || rc=1
-configure_wan_dns wan "$wan_dns_server" || rc=1
-configure_wan_dns wan6 "$wan6_dns_server" || rc=1
+configure_wan_dns wan "$wan_dns_legacy" $wan_dns_servers || rc=1
+configure_wan_dns wan6 "$wan6_dns_legacy" $wan6_dns_servers || rc=1
 configure_firewall || rc=1
 configure_flowcone || rc=1
 configure_quic_block || rc=1
